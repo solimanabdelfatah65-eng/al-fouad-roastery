@@ -586,7 +586,7 @@
     const state = {
       products: [], options: { weights: [], roasts: [], grinds: [], blends: [] }, productId: "",
       weight: null, roast: null, grind: null, blend: null, quantity: 1, cart: [],
-      fulfillment: "", customer: { name: "", phone: "", address: "", notes: "" }, orders: []
+      fulfillment: "", deliveryFee: 0, customer: { name: "", phone: "", address: "", notes: "" }, orders: []
     };
     const element = id => document.getElementById(id);
     const money = value => new Intl.NumberFormat("ar-EG", { maximumFractionDigits: 2 }).format(Number(value) || 0);
@@ -606,6 +606,16 @@
     };
     const selectedProduct = () => state.products.find(product => product.id === state.productId);
     const selectedBlend = () => state.options.blends.find(option => option.label === state.blend);
+    const formatRoast = value => {
+      const label = String(value || "").replace(/^(?:ال)?تحميص\s*/, "").trim();
+      return label ? `تحميص ${label}` : "";
+    };
+    const formatBlend = value => {
+      const label = String(value || "").trim();
+      return !label || /^سادة(?:\s*\(بدون إضافات\))?$/.test(label) ? "سادة" : label;
+    };
+    const formatFulfillment = value => value === "pickup" ? "استلام من المطحنة" : value === "delivery" ? "توصيل للمنزل" : "غير محدد";
+    const deliveryFeeForOrder = () => state.fulfillment === "delivery" ? state.deliveryFee : 0;
     const currentLinePrice = () => {
       const product = selectedProduct();
       const weight = state.options.weights.find(option => option.label === state.weight);
@@ -614,7 +624,7 @@
       return ((product.pricePerKg + product.extraPricePerKg + (blend ? blend.extraPricePerKg : 0)) * weight.grams) / 1000;
     };
     const cartSubtotal = () => state.cart.reduce((total, item) => total + item.lineTotal, 0);
-    const cartTotal = () => cartSubtotal();
+    const cartTotal = () => cartSubtotal() + deliveryFeeForOrder();
     const customerFormData = () => ({
       name: element("order-customer-name").value.trim(),
       phone: normalizeDigits(element("order-customer-phone").value).trim(),
@@ -671,11 +681,11 @@
         if (!kind || !label) return;
         if (kind === "weights") {
           const grams = weightGrams(row, label);
-          if (grams > 0) result.weights.push({ label, grams, sortOrder: numberFrom(row.sort_order) });
+          if (grams > 0) result.weights.push({ id: String(row.id || ""), label, grams, sortOrder: numberFrom(row.sort_order) });
         } else if (kind === "blends") {
-          result.blends.push({ label, extraPricePerKg: numberFrom(row.extra_price_per_kg, row.extra_price), sortOrder: numberFrom(row.sort_order) });
+          result.blends.push({ id: String(row.id || ""), label, extraPricePerKg: numberFrom(row.extra_price_per_kg, row.extra_price), sortOrder: numberFrom(row.sort_order) });
         } else {
-          result[kind].push({ label, sortOrder: numberFrom(row.sort_order) });
+          result[kind].push({ id: String(row.id || ""), label, sortOrder: numberFrom(row.sort_order) });
         }
       });
       Object.values(result).forEach(options => options.sort((left, right) => numberFrom(left.sortOrder) - numberFrom(right.sortOrder)));
@@ -714,13 +724,15 @@
       const weight = state.options.weights.find(option => option.label === state.weight);
       element("summary-coffee").textContent = product ? product.name : "اختر نوع البن";
       element("summary-weight").textContent = weight ? `${weight.label} · ${state.grind || "اختر الطحن"}` : "اختر الوزن والطحن";
-      element("summary-blend").textContent = state.blend || "—";
+      element("summary-blend").textContent = formatBlend(state.blend);
       element("summary-roast").textContent = state.roast || "—";
       element("summary-quantity").textContent = money(state.quantity);
       element("quantity-value").textContent = money(state.quantity);
-      element("summary-fulfillment").textContent = state.fulfillment === "pickup" ? "استلام من المطحنة" : state.fulfillment === "delivery" ? "توصيل للمنزل" : "يحدد عند إتمام الطلب";
-      element("summary-delivery-row").hidden = true;
-      element("summary-total").textContent = money(currentLinePrice() * state.quantity);
+      element("summary-fulfillment").textContent = state.fulfillment ? formatFulfillment(state.fulfillment) : "يحدد عند إتمام الطلب";
+      const deliveryFee = deliveryFeeForOrder();
+      element("summary-delivery-row").hidden = deliveryFee <= 0;
+      element("summary-delivery-fee").textContent = money(deliveryFee);
+      element("summary-total").textContent = money(currentLinePrice() * state.quantity + deliveryFee);
       element("add-to-cart").disabled = !product || !weight || !state.grind || !state.roast;
     }
     function persistCart() {
@@ -737,10 +749,12 @@
       element("drawer-count").textContent = money(count);
       element("cart-subtotal").textContent = money(cartSubtotal());
       element("cart-total").textContent = money(cartTotal());
-      element("cart-delivery-row").hidden = true;
+      const deliveryFee = deliveryFeeForOrder();
+      element("cart-delivery-row").hidden = !state.cart.length || deliveryFee <= 0;
+      element("cart-delivery-fee").textContent = money(deliveryFee);
       element("cart-items").innerHTML = state.cart.length ? state.cart.map((item, index) => `
         <article class="cart-item"><div><h3>${escapeHTML(item.productName)} · ${escapeHTML(item.weight)}</h3>
-          <p>${escapeHTML(item.grind)} · ${escapeHTML(item.blend)} · تحميص ${escapeHTML(item.roast)}<br>عدد الأكياس: ${money(item.quantity)}</p>
+          <p>${escapeHTML(item.grind)} · ${escapeHTML(formatBlend(item.blend))} · ${escapeHTML(formatRoast(item.roast))}<br>عدد الأكياس: ${money(item.quantity)}</p>
           <button class="remove-item" type="button" data-remove="${index}">إزالة</button></div>
           <strong class="cart-item-price">${money(item.lineTotal)} ج</strong></article>`).join("") :
         '<div class="empty-cart">سلتك فارغة — أضف اختيارك الأول.</div>';
@@ -780,14 +794,18 @@
     function addToCart() {
       const product = selectedProduct();
       const weight = state.options.weights.find(option => option.label === state.weight);
-      if (!product || !weight || !state.grind || !state.roast) {
+      const roast = state.options.roasts.find(option => option.label === state.roast);
+      const grind = state.options.grinds.find(option => option.label === state.grind);
+      const blend = selectedBlend();
+      if (!product || !weight || !roast || !grind || !weight.id || !roast.id || !grind.id) {
         showMessage("اختر نوع البن والوزن والتحميص والطحن أولاً.", true);
         return;
       }
       const lineTotal = currentLinePrice() * state.quantity;
       state.cart.push({
-        productId: product.id, productName: product.name, weight: weight.label, weightGrams: weight.grams,
-        grind: state.grind, blend: state.blend || "", roast: state.roast, quantity: state.quantity,
+        productId: product.id, productName: product.name, weight: weight.label, weightGrams: weight.grams, weightOptionId: weight.id,
+        grind: state.grind, grindOptionId: grind.id, blend: state.blend || "", blendOptionId: blend ? blend.id : "",
+        roast: state.roast, roastOptionId: roast.id, quantity: state.quantity,
         unitPrice: currentLinePrice(), lineTotal
       });
       persistCart();
@@ -809,13 +827,17 @@
       if (data && Array.isArray(data.data)) return data.data;
       return [];
     }
-    function renderReceipt(orderNumber, orderItems, total) {
+    function renderReceipt(orderNumber, orderItems, total, deliveryFee) {
+      const deliveryLine = deliveryFee > 0
+        ? `<div class="receipt-line"><span>رسوم التوصيل</span><strong>${money(deliveryFee)} جنيه</strong></div>`
+        : "";
       element("receipt-content").innerHTML = `
         <div class="receipt-box"><div class="receipt-id">${escapeHTML(orderNumber)}</div>
           <p style="color:var(--muted);font-size:11px">تم إرسال طلبك بنجاح. احتفظ برقم الطلب للمتابعة.</p>
           <div class="receipt-lines"><div class="receipt-line"><span>الاسم</span><strong>${escapeHTML(state.customer.name)}</strong></div>
           <div class="receipt-line"><span>رقم الهاتف</span><strong>${escapeHTML(state.customer.phone)}</strong></div>
           <div class="receipt-line"><span>عدد الأصناف</span><strong>${money(orderItems.length)}</strong></div>
+          ${deliveryLine}
           <div class="receipt-line"><span>الإجمالي</span><strong class="receipt-total">${money(total)} جنيه</strong></div></div></div>
         <button class="outline-cta" style="width:100%;margin-top:13px" id="receipt-done" type="button">تم، شكراً</button>`;
       element("receipt-content").querySelector("#receipt-done").addEventListener("click", () => closeModal("receipt-modal"));
@@ -836,26 +858,34 @@
       message.textContent = "جارٍ إرسال طلبك بأمان...";
       try {
         const orderItems = state.cart.map(item => ({ ...item }));
-        const total = cartTotal();
+        const items = state.cart.map(item => {
+          const weight = item.weightOptionId || (state.options.weights.find(option => option.label === item.weight) || {}).id;
+          const roast = item.roastOptionId || (state.options.roasts.find(option => option.label === item.roast) || {}).id;
+          const grind = item.grindOptionId || (state.options.grinds.find(option => option.label === item.grind) || {}).id;
+          const blend = item.blendOptionId || ((state.options.blends.find(option => option.label === item.blend) || {}).id || "");
+          if (!weight || !roast || !grind) throw new Error("تعذر التحقق من اختيارات السلة. أعد اختيار التحميص والطحن والوزن.");
+          return {
+            product_id: item.productId, weight_option_id: weight, roast_option_id: roast,
+            grind_option_id: grind, addon_option_id: blend || null, quantity: item.quantity
+          };
+        });
         const result = await window.AL_FOUAD_SUPABASE.submitOrder({
           customerName: state.customer.name,
           phone: state.customer.phone,
           fulfillment: state.fulfillment,
           address: state.fulfillment === "delivery" ? state.customer.address : "",
           notes: state.customer.notes,
-          items: state.cart.map(item => ({
-            product_id: item.productId, product_name: item.productName, weight_grams: item.weightGrams,
-            roast: item.roast, grind: item.grind, blend: item.blend, quantity: item.quantity,
-            unit_price: item.unitPrice, line_total: item.lineTotal
-          }))
+          items
         });
         const row = Array.isArray(result) ? result[0] : result;
         const orderNumber = row && (row.order_number || row.orderNumber);
         if (!orderNumber) throw new Error("تم الاتصال بالخادم لكن لم يرجع رقم الطلب.");
+        const serverTotal = row.total_amount !== undefined ? row.total_amount : row.total;
+        if (!Number.isFinite(Number(serverTotal))) throw new Error("لم يرجع الخادم إجمالي الطلب المعتمد.");
         state.cart = [];
         persistCart();
         closeCart();
-        renderReceipt(orderNumber, orderItems, total);
+        renderReceipt(orderNumber, orderItems, Number(serverTotal), numberFrom(row.delivery_fee));
         openModal("receipt-modal");
         message.textContent = "";
       } catch (error) {
@@ -881,13 +911,22 @@
         <div>${state.orders.length ? state.orders.map(order => {
           const id = order.id || order.order_id || order.order_number;
           const items = Array.isArray(order.items) ? order.items : [];
+          const itemDetails = items.map(item => {
+            const roast = formatRoast(item.roast_level || item.roast);
+            const grind = item.grind_level || item.grind || "";
+            const addon = formatBlend(item.addon_name || item.addon || item.blend);
+            const quantity = Math.max(1, numberFrom(item.quantity, 1));
+            return `${item.product_name || item.name_ar || item.name || ""} · ${money(item.weight_grams)} جم · ${roast} · طحن ${grind} · التحويجة: ${addon} · الكمية: ${money(quantity)}`;
+          }).join("\n");
+          const fulfillment = formatFulfillment(order.fulfillment || order.delivery_type);
+          const deliveryFee = numberFrom(order.delivery_fee);
           return `<article class="order-card"><div class="order-card-head"><h3>طلب ${escapeHTML(order.order_number || id)} · ${escapeHTML(order.customer_name || order.customer || "")}</h3>
             <strong style="color:var(--gold-light);font-size:11px">${money(order.total)} ج</strong></div>
-            <p>الهاتف: ${escapeHTML(order.phone || order.customer_phone || "")}
-طريقة الاستلام: ${escapeHTML(order.fulfillment || "")}
-العنوان: ${escapeHTML(order.address || "استلام من المطحنة")}
+              <p>الهاتف: ${escapeHTML(order.phone || order.customer_phone || "")}
+طريقة الاستلام: ${escapeHTML(fulfillment)}
+العنوان: ${escapeHTML(order.address || order.delivery_address || "استلام من المطحنة")}
 ملاحظات: ${escapeHTML(order.notes || "—")}
-${items.map(item => `${escapeHTML(item.product_name || item.name_ar || item.name || "")} · ${money(item.weight_grams)} جم · تحميص ${escapeHTML(item.roast || "")} · طحن ${escapeHTML(item.grind || "")} · التحويجة ${escapeHTML(item.blend || "")} × ${money(item.quantity)}`).join("\n")}</p>
+${deliveryFee > 0 ? `رسوم التوصيل: ${money(deliveryFee)} ج\n` : ""}${escapeHTML(itemDetails)}</p>
             <label style="color:var(--muted);font-size:9px" for="status-${escapeHTML(id)}">حالة الطلب</label>
             <select id="status-${escapeHTML(id)}" data-order-id="${escapeHTML(id)}" data-order-number="${escapeHTML(order.order_number || "")}">${Object.entries(STATUS_LABELS).map(([value, label]) => `<option value="${value}"${value === order.status ? " selected" : ""}>${label}</option>`).join("")}</select></article>`;
         }).join("") : '<p style="color:var(--muted);font-size:11px">لا توجد طلبات واردة.</p>'}</div>
@@ -992,6 +1031,8 @@ ${items.map(item => `${escapeHTML(item.product_name || item.name_ar || item.name
         const catalog = await window.AL_FOUAD_SUPABASE.loadCatalog();
         state.products = catalog.products.map(normalizeProduct);
         state.options = normalizeOptions(catalog.options);
+        const deliveryOption = catalog.options.find(option => categoryOf(option) === "delivery" && option.active !== false);
+        state.deliveryFee = deliveryOption ? numberFrom(deliveryOption.fixed_price) : 0;
         if (!state.products.some(product => product.id === state.productId)) state.productId = state.products[0] ? state.products[0].id : "";
         state.weight = state.options.weights.some(option => option.label === state.weight) ? state.weight : (state.options.weights[0] && state.options.weights[0].label);
         state.roast = state.options.roasts.some(option => option.label === state.roast) ? state.roast : (state.options.roasts[0] && state.options.roasts[0].label);
@@ -1009,8 +1050,6 @@ ${items.map(item => `${escapeHTML(item.product_name || item.name_ar || item.name
     async function loginPanel(mode, pin) {
       const normalizedPin = pinFromDigits(pin);
       if (!normalizedPin) throw new Error("أدخل رمز الدخول.");
-      const panel = element("admin-content");
-      panel.innerHTML = '<p class="drawer-message">جارٍ التحقق من الصلاحيات...</p>';
       const action = mode === "cashier" ? "list_orders" : "admin_list_catalog";
       const result = await window.AL_FOUAD_SUPABASE.roasteryApi(action, normalizedPin, {});
       requireServerAuthorization(result);
@@ -1040,13 +1079,17 @@ ${items.map(item => `${escapeHTML(item.product_name || item.name_ar || item.name
       element("panel-login").addEventListener("submit", async event => {
         event.preventDefault();
         const button = event.currentTarget.querySelector('[type="submit"]');
+        const message = element("panel-login-message");
         button.disabled = true;
+        message.textContent = "جارٍ التحقق من الرمز...";
         try {
           const entered = pinFromDigits(element("panel-pin").value);
           await loginPanel(mode, entered);
         } catch (error) {
-          element("panel-login-message").textContent = error.message || "تعذر تسجيل الدخول.";
-          button.disabled = false;
+          console.error("تعذر تسجيل الدخول إلى لوحة المحمصة:", error);
+          if (message.isConnected) message.textContent = "الرمز غير صحيح أو تعذّر التحقق من الخادم، حاول مرة أخرى.";
+        } finally {
+          if (button.isConnected) button.disabled = false;
         }
       });
     }
