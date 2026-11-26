@@ -1086,8 +1086,11 @@ ${deliveryFee > 0 ? `رسوم التوصيل: ${money(deliveryFee)} ج\n` : ""}$
           const entered = pinFromDigits(element("panel-pin").value);
           await loginPanel(mode, entered);
         } catch (error) {
-          console.error("تعذر تسجيل الدخول إلى لوحة المحمصة:", error);
-          if (message.isConnected) message.textContent = "الرمز غير صحيح أو تعذّر التحقق من الخادم، حاول مرة أخرى.";
+          const invalidPin = String(error && error.message || "").toUpperCase().includes("INVALID_PIN");
+          if (!invalidPin) console.error("تعذر تسجيل الدخول إلى لوحة المحمصة:", error);
+          if (message.isConnected) {
+            message.textContent = invalidPin ? "الرمز غير صحيح، حاول مرة أخرى." : "تعذّر التحقق من الرمز، حاول مرة أخرى.";
+          }
         } finally {
           if (button.isConnected) button.disabled = false;
         }
