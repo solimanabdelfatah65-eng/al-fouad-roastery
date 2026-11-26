@@ -866,6 +866,13 @@
       }
     }
     const pinFromDigits = value => normalizeDigits(value).replace(/\D/g, "");
+    let cashierPin = "";
+    let adminPin = "";
+    function requireServerAuthorization(result) {
+      if (result == null || result === false || (typeof result === "object" && (result.ok === false || result.success === false))) {
+        throw new Error("تعذر التحقق من صلاحية الدخول عبر الخادم.");
+      }
+    }
     function renderOrders(data) {
       state.orders = normalizeList(data, "orders");
       const panel = element("admin-content");
@@ -890,7 +897,7 @@ ${items.map(item => `${escapeHTML(item.product_name || item.name_ar || item.name
       panel.querySelectorAll("[data-order-id]").forEach(select => select.addEventListener("change", async () => {
         select.disabled = true;
         try {
-          await window.AL_FOUAD_SUPABASE.roasteryApi("update_order_status", "3020", {
+          await window.AL_FOUAD_SUPABASE.roasteryApi("update_order_status", cashierPin, {
             order_id: select.dataset.orderId, order_number: select.dataset.orderNumber, status: select.value
           });
           await loadOrders();
@@ -901,14 +908,14 @@ ${items.map(item => `${escapeHTML(item.product_name || item.name_ar || item.name
           select.disabled = false;
         }
       }));
-      element("panel-logout").addEventListener("click", () => showPanel("cashier", false));
+      element("panel-logout").addEventListener("click", () => showPanel("cashier"));
     }
     async function loadOrders() {
       const panel = element("admin-content");
       const activeRoute = window.location.hash;
       if (panel.querySelector("#refresh-orders")) panel.querySelector("#refresh-orders").disabled = true;
       try {
-        const result = await window.AL_FOUAD_SUPABASE.roasteryApi("list_orders", "3020", {});
+        const result = await window.AL_FOUAD_SUPABASE.roasteryApi("list_orders", cashierPin, {});
         if (window.location.hash === activeRoute && activeRoute === "#cashier") renderOrders(result);
       } catch (error) {
         console.error("تعذر تحميل الطلبات:", error);
@@ -955,8 +962,8 @@ ${items.map(item => `${escapeHTML(item.product_name || item.name_ar || item.name
         const button = form.querySelector('[type="submit"]');
         button.disabled = true;
         try {
-          await window.AL_FOUAD_SUPABASE.roasteryApi("upsert_product", "5050", product);
-          const updated = await window.AL_FOUAD_SUPABASE.roasteryApi("admin_list_catalog", "5050", {});
+          await window.AL_FOUAD_SUPABASE.roasteryApi("upsert_product", adminPin, product);
+          const updated = await window.AL_FOUAD_SUPABASE.roasteryApi("admin_list_catalog", adminPin, {});
           renderCatalog(updated);
           loadCatalog();
         } catch (error) {
@@ -969,8 +976,8 @@ ${items.map(item => `${escapeHTML(item.product_name || item.name_ar || item.name
         if (!window.confirm("هل تريد حذف هذا الصنف نهائياً؟")) return;
         button.disabled = true;
         try {
-          await window.AL_FOUAD_SUPABASE.roasteryApi("delete_product", "5050", { id: button.dataset.deleteProduct, product_id: button.dataset.deleteProduct });
-          renderCatalog(await window.AL_FOUAD_SUPABASE.roasteryApi("admin_list_catalog", "5050", {}));
+          await window.AL_FOUAD_SUPABASE.roasteryApi("delete_product", adminPin, { id: button.dataset.deleteProduct, product_id: button.dataset.deleteProduct });
+          renderCatalog(await window.AL_FOUAD_SUPABASE.roasteryApi("admin_list_catalog", adminPin, {}));
           loadCatalog();
         } catch (error) {
           console.error("تعذر حذف الصنف:", error);
@@ -978,7 +985,7 @@ ${items.map(item => `${escapeHTML(item.product_name || item.name_ar || item.name
           button.disabled = false;
         }
       }));
-      element("panel-logout").addEventListener("click", () => showPanel("admin", false));
+      element("panel-logout").addEventListener("click", () => showPanel("admin"));
     }
     async function loadCatalog() {
       try {
@@ -1000,24 +1007,24 @@ ${items.map(item => `${escapeHTML(item.product_name || item.name_ar || item.name
       }
     }
     async function loginPanel(mode, pin) {
-      const expected = mode === "cashier" ? "3020" : "5050";
       const normalizedPin = pinFromDigits(pin);
-      if (normalizedPin !== expected) throw new Error("رمز الدخول غير صحيح.");
+      if (!normalizedPin) throw new Error("أدخل رمز الدخول.");
       const panel = element("admin-content");
       panel.innerHTML = '<p class="drawer-message">جارٍ التحقق من الصلاحيات...</p>';
+      const action = mode === "cashier" ? "list_orders" : "admin_list_catalog";
+      const result = await window.AL_FOUAD_SUPABASE.roasteryApi(action, normalizedPin, {});
+      requireServerAuthorization(result);
       if (mode === "cashier") {
-        await loadOrders();
+        cashierPin = normalizedPin;
+        renderOrders(result);
       } else {
-        try {
-          renderCatalog(await window.AL_FOUAD_SUPABASE.roasteryApi("admin_list_catalog", normalizedPin, {}));
-        } catch (error) {
-          console.error("تعذر تحميل كتالوج الإدارة:", error);
-          panel.innerHTML = `<p class="drawer-message">تعذر فتح لوحة الإدارة: ${escapeHTML(error.message || "خطأ غير معروف")}</p><button class="mini-button" id="retry-admin" type="button">إعادة المحاولة</button>`;
-          element("retry-admin").addEventListener("click", () => loginPanel(mode, normalizedPin));
-        }
+        adminPin = normalizedPin;
+        renderCatalog(result);
       }
     }
-    function showPanel(mode, authenticated) {
+    function showPanel(mode) {
+      cashierPin = "";
+      adminPin = "";
       const panel = element("admin-content");
       if (!mode) {
         panel.innerHTML = `<p style="color:var(--muted);font-size:11px">اختر القسم المطلوب.</p>
@@ -1027,11 +1034,6 @@ ${items.map(item => `${escapeHTML(item.product_name || item.name_ar || item.name
         return;
       }
       element("admin-title").textContent = mode === "cashier" ? "الكاشير / المحمصة" : "لوحة الأدمن";
-      if (authenticated) {
-        loginPanel(mode, mode === "cashier" ? "3020" : "5050");
-        return;
-      }
-      const pin = mode === "cashier" ? "3020" : "5050";
       panel.innerHTML = `<form class="pin-wrap" id="panel-login"><p style="text-align:center;color:var(--muted);font-size:11px">أدخل رمز ${mode === "cashier" ? "الكاشير" : "الأدمن"} للدخول.</p>
         <div class="form-field"><label for="panel-pin">رمز الدخول</label><input id="panel-pin" type="password" inputmode="numeric" autocomplete="current-password" maxlength="8" required placeholder="••••"></div>
         <p class="drawer-message" id="panel-login-message" role="status"></p><button class="cta" style="width:100%;margin-top:12px" type="submit">دخول</button></form>`;
@@ -1041,7 +1043,6 @@ ${items.map(item => `${escapeHTML(item.product_name || item.name_ar || item.name
         button.disabled = true;
         try {
           const entered = pinFromDigits(element("panel-pin").value);
-          if (entered !== pin) throw new Error("رمز الدخول غير صحيح.");
           await loginPanel(mode, entered);
         } catch (error) {
           element("panel-login-message").textContent = error.message || "تعذر تسجيل الدخول.";
@@ -1054,7 +1055,7 @@ ${items.map(item => `${escapeHTML(item.product_name || item.name_ar || item.name
       if (mode) {
         closeModal("receipt-modal");
         closeCart();
-        showPanel(mode, false);
+        showPanel(mode);
         openModal("admin-modal");
       } else if (element("admin-modal").classList.contains("open")) {
         closeModal("admin-modal");
@@ -1117,7 +1118,7 @@ ${items.map(item => `${escapeHTML(item.product_name || item.name_ar || item.name
     element("admin-open").addEventListener("click", () => {
       if (["#admin", "#cashier"].includes(window.location.hash)) history.replaceState(null, "", window.location.pathname + window.location.search);
       element("admin-title").textContent = "إدارة المحمصة";
-      showPanel("", false);
+      showPanel("");
       openModal("admin-modal");
     });
     element("intro-skip").addEventListener("click", () => {
